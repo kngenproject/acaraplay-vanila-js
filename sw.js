@@ -1,43 +1,56 @@
-const CACHE_NAME = 'pwa-cache-v2';
+const CACHE_NAME = 'acaraplay-v3';
+const ASSETS = [
+  './',
+  './index.html',
+  './manifest.json',
+  './icons/icon-192.png',
+  './icons/icon-512.png'
+];
 
-// Install Event
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
-});
-
-// Activate Event & Pembersihan Cache Lama
-self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames.map((cache) => {
-          if (cache !== CACHE_NAME) {
-            return caches.delete(cache);
-          }
-        })
-      );
-    }).then(() => self.clients.claim())
+    caches.open(CACHE_NAME)
+      .then((cache) => Promise.all(ASSETS.map((u) => cache.add(u).catch(() => {}))))
+      .then(() => self.skipWaiting())
   );
 });
 
-// Fetch Event: Stale-While-Revalidate Strategy
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.map((k) => (k !== CACHE_NAME ? caches.delete(k) : null))))
+      .then(() => self.clients.claim())
+  );
+});
+
+// Stale-while-revalidate + fallback offline
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+  const req = event.request;
+  if (req.method !== 'GET' || !req.url.startsWith('http')) return;
 
   event.respondWith(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.match(event.request).then((cachedResponse) => {
-        const fetchPromise = fetch(event.request)
-          .then((networkResponse) => {
-            if (networkResponse.status === 200) {
-              cache.put(event.request, networkResponse.clone());
-            }
-            return networkResponse;
-          })
-          .catch(() => cachedResponse);
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(req);
+      const network = fetch(req)
+        .then((res) => {
+          if (res && (res.status === 200 || res.type === 'opaque')) {
+            cache.put(req, res.clone());
+          }
+          return res;
+        })
+        .catch(() => null);
 
-        return cachedResponse || fetchPromise;
-      });
+      if (cached) {
+        event.waitUntil(network);
+        return cached;
+      }
+      const res = await network;
+      if (res) return res;
+      if (req.mode === 'navigate') {
+        const shell = await cache.match('./index.html');
+        if (shell) return shell;
+      }
+      return Response.error();
     })
   );
 });
